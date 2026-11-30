@@ -47,10 +47,10 @@ module.exports = {
       })
     })
   },
-  removeWish: function (wishId, done) {
-    pool.query('DELETE FROM wishes WHERE wishId = ?', wishId, function (err, wish) {
-      if (err) done(err, null, { message: 'Unable to remove wish!' })
-      return done(null, true, { message: 'Wish removed.' })
+  removeWish: function (wishId, userId, done) {
+    pool.query('DELETE FROM wishes WHERE wishId = ? AND userId = ?', [wishId, userId], function (err, result) {
+      if (err) return done(err)
+      return done(null, result.affectedRows > 0)
     })
   },
   purchaseWish: function (wishId, purchasedByUserId, done) {

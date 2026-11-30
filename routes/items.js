@@ -33,15 +33,13 @@ router.post('/add', isLoggedIn, (req, res) => {
 
 router.get('/remove/:wishId', isLoggedIn, (req, res) => {
   var wishId = req.params.wishId
-  items.removeWish(wishId, function (err, result) {
+  items.removeWish(wishId, req.user.userId, function (err, result) {
     if (err) {
-      req.flash('itemMessage', result)
-      res.redirect('/')
+      req.flash('removeItemMessage', 'Unable to remove item.')
+      return res.redirect('/')
     }
-    if (result) {
-      req.flash('itemMessage', result)
-      res.redirect('/')
-    }
+    req.flash('removeItemMessage', result ? 'Item removed.' : 'Item not found or you do not own it.')
+    res.redirect('/')
   })
 })
 
