@@ -48,15 +48,26 @@ router.get('/remove/:wishId', isLoggedIn, (req, res) => {
 router.get('/purchase/:userId/:wishId', isLoggedIn, (req, res) => {
   var userId = req.params.userId
   var wishId = req.params.wishId
-  items.purchaseWish(wishId, function (err, result) {
+  items.purchaseWish(wishId, req.user.userId, function (err, result) {
     if (err) {
-      req.flash('friendsMessage', result)
-      res.redirect('/friends/wishes/' + userId)
+      req.flash('friendsMessage', 'Unable to mark wish as purchased.')
+      return res.redirect('/friends/wishes/' + userId)
     }
-    if (result) {
-      req.flash('friendsMessage', result)
-      res.redirect('/friends/wishes/' + userId)
+    req.flash('friendsMessage', result ? 'Wish marked as purchased.' : 'This wish is already marked as purchased.')
+    res.redirect('/friends/wishes/' + userId)
+  })
+})
+
+router.get('/unpurchase/:userId/:wishId', isLoggedIn, (req, res) => {
+  var userId = req.params.userId
+  var wishId = req.params.wishId
+  items.unpurchaseWish(wishId, req.user.userId, function (err, result) {
+    if (err) {
+      req.flash('friendsMessage', 'Unable to unmark wish as purchased.')
+      return res.redirect('/friends/wishes/' + userId)
     }
+    req.flash('friendsMessage', result ? 'Wish unmarked as purchased.' : 'Only the person who marked this wish as purchased can unmark it.')
+    res.redirect('/friends/wishes/' + userId)
   })
 })
 

@@ -57,6 +57,11 @@
 
               {{#purchaseStatus}}
               <i class="far fa-check-circle fa-fw fa-lg" title="Purchased"></i>
+              {{#canUnpurchase}}
+              <a href="/items/unpurchase/{{userId}}/{{wishId}}" class="text-dark" title="Unmark as purchased" aria-label="Unmark as purchased">
+                <i class="fas fa-undo fa-fw fa-lg"></i>
+              </a>
+              {{/canUnpurchase}}
               {{/purchaseStatus}}
               {{^purchaseStatus}}
               <a href="/items/purchase/{{userId}}/{{wishId}}" class="text-dark" title="Purchase">

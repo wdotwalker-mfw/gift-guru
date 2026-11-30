@@ -46,6 +46,9 @@ router.get('/wishes/:userId', isLoggedIn, (req, res) => {
     items.getWishList(userId, function (err, wishList) {
       if (err) throw err
       var message = req.flash('friendsMessage')
+      wishList.forEach(function (wish) {
+        wish.canUnpurchase = wish.purchasedByUserId != null && String(wish.purchasedByUserId) === String(user.userId)
+      })
       res.render('wishes', { name: friendInfo.name, message: message, wishes: wishList, user: user })
     })
   })

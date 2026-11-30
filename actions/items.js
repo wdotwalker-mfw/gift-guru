@@ -13,7 +13,7 @@ function yearStart (year) {
 
 module.exports = {
   getWishList: function (userId, done) {
-    var wishListQuery = 'SELECT items.desc, items.url, items.price, wishes.wishId, wishes.userId, IF(wishes.mustHave, TRUE, null) mustHave,  IF(wishes.purchaseStatus, TRUE, null) purchaseStatus, wishes.createDate FROM wishes INNER JOIN items ON wishes.itemId = items.itemId WHERE wishes.createDate >= ? AND wishes.userId = ? ORDER BY ?? DESC, ?? DESC'
+    var wishListQuery = 'SELECT items.desc, items.url, items.price, wishes.wishId, wishes.userId, wishes.purchasedByUserId, IF(wishes.mustHave, TRUE, null) mustHave,  IF(wishes.purchaseStatus, TRUE, null) purchaseStatus, wishes.createDate FROM wishes INNER JOIN items ON wishes.itemId = items.itemId WHERE wishes.createDate >= ? AND wishes.userId = ? ORDER BY ?? DESC, ?? DESC'
 
     pool.query(wishListQuery, [yearStart(new Date().getFullYear()), userId, 'wishes.createDate', 'wishes.purchaseStatus'], function (err, wishes) {
       if (err) return done(err)
@@ -24,7 +24,7 @@ module.exports = {
     var currentYear = new Date().getFullYear()
     var previousYearStart = currentYear - 1 + '-01-01 00:00:00'
     var currentYearStart = currentYear + '-01-01 00:00:00'
-    var wishListQuery = 'SELECT items.desc, items.url, items.price, wishes.wishId, wishes.userId, IF(wishes.mustHave, TRUE, null) mustHave,  IF(wishes.purchaseStatus, TRUE, null) purchaseStatus, wishes.createDate FROM wishes INNER JOIN items ON wishes.itemId = items.itemId WHERE wishes.createDate >= ? AND wishes.createDate < ? AND wishes.userId = ? ORDER BY ?? DESC, ?? DESC'
+    var wishListQuery = 'SELECT items.desc, items.url, items.price, wishes.wishId, wishes.userId, wishes.purchasedByUserId, IF(wishes.mustHave, TRUE, null) mustHave,  IF(wishes.purchaseStatus, TRUE, null) purchaseStatus, wishes.createDate FROM wishes INNER JOIN items ON wishes.itemId = items.itemId WHERE wishes.createDate >= ? AND wishes.createDate < ? AND wishes.userId = ? ORDER BY ?? DESC, ?? DESC'
 
     pool.query(wishListQuery, [previousYearStart, currentYearStart, userId, 'wishes.createDate', 'wishes.purchaseStatus'], function (err, oldWishes) {
       if (err) return done(err)
@@ -53,10 +53,16 @@ module.exports = {
       return done(null, true, { message: 'Wish removed.' })
     })
   },
-  purchaseWish: function (wishId, done) {
-    pool.query('UPDATE wishes SET wishes.purchaseStatus = 1 WHERE wishId = ?', wishId, function (err, wish) {
-      if (err) done(err, null, { message: 'Unable to mark wish as purchased!' })
-      return done(null, 'Thank you for your purchase!', { message: 'Wish marked as purchased.' })
+  purchaseWish: function (wishId, purchasedByUserId, done) {
+    pool.query('UPDATE wishes SET purchaseStatus = 1, purchasedByUserId = ? WHERE wishId = ? AND COALESCE(purchaseStatus, 0) = 0', [purchasedByUserId, wishId], function (err, result) {
+      if (err) return done(err)
+      return done(null, result.affectedRows > 0)
+    })
+  },
+  unpurchaseWish: function (wishId, purchasedByUserId, done) {
+    pool.query('UPDATE wishes SET purchaseStatus = 0, purchasedByUserId = NULL WHERE wishId = ? AND purchasedByUserId = ?', [wishId, purchasedByUserId], function (err, result) {
+      if (err) return done(err)
+      return done(null, result.affectedRows > 0)
     })
   },
 
