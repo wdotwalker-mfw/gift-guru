@@ -23,7 +23,7 @@
     "knex": "^3.1.0",
     "memorystore": "^1.6.0",
     "method-override": "~2.3.6",
-    "morgan": "~1.9.0",
+    "morgan": "^1.12.1",
     "mustache": "^3.0.1",
     "mustache-express": "^1.2.8",
     "mysql": "^2.16.0",

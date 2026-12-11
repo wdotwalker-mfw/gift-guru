@@ -15,12 +15,19 @@ router.post('/login', passport.authenticate('local-login', {
 }))
 
 router.get('/profile', isLoggedIn, (req, res) => {
-  res.status(200).json(req.user)
+  res.status(200).json({
+    userId: req.user.userId,
+    name: req.user.name,
+    username: req.user.username,
+    email: req.user.email
+  })
 })
 
-router.get('/logout', isLoggedIn, (req, res) => {
-  req.logout()
-  res.redirect('/')
+router.get('/logout', isLoggedIn, (req, res, next) => {
+  req.logout(function (err) {
+    if (err) return next(err)
+    res.redirect('/login')
+  })
 })
 
 module.exports = router
