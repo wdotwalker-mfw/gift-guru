@@ -21,6 +21,7 @@ var loginRouter = require('./routes/login')
 var registerRouter = require('./routes/register')
 var itemRouter = require('./routes/items')
 var friendsRouter = require('./routes/friends')
+var apiRouter = require('./routes/api')
 
 app.engine('mst', mustacheExpress(path.join(__dirname, 'views/partials'), '.mst'))
 
@@ -54,6 +55,7 @@ app.use('/login', loginRouter)
 app.use('/register', registerRouter)
 app.use('/items', itemRouter)
 app.use('/friends', friendsRouter)
+app.use('/api/v1', apiRouter)
 
 // catch 404 and forward to error handler
 app.use(function (req, res, next) {
