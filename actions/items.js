@@ -4,7 +4,7 @@ var dbconfig = require('../config/database')
 var pool = mysql.createPool(dbconfig.connection)
 
 // add scraper deps
-var fetch = require('node-fetch')
+var safeFetch = require('../config/safe-fetch')
 var cheerio = require('cheerio')
 
 function yearStart (year) {
@@ -69,10 +69,7 @@ module.exports = {
   // new: fetch metadata from a URL (description + price heuristics)
   fetchItemMetadata: function (url, done) {
     if (!url) return done(new Error('No URL provided'))
-    // ensure protocol
-    if (!/^https?:\/\//i.test(url)) url = 'http://' + url
-
-    fetch(url, { timeout: 10000 })
+    safeFetch(url)
       .then(function (res) { return res.text() })
       .then(function (html) {
         var $ = cheerio.load(html)

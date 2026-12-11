@@ -19,7 +19,7 @@ router.get('/', isLoggedIn, (req, res) => {
 })
 
 // new endpoint: fetch metadata for a provided URL
-router.post('/items/fetch-metadata', function (req, res) {
+router.post('/items/fetch-metadata', isLoggedIn, function (req, res) {
   var url = req.body && req.body.url
   if (!url) return res.status(400).json({ error: 'No URL provided' })
 
