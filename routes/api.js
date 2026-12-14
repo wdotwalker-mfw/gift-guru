@@ -743,4 +743,105 @@ router.put('/me/gifts/:wishId', mobileAuth, function (req, res) {
   })
 })
 
+
+router.delete('/me/gifts/:wishId', mobileAuth, function (req, res) {
+  var wishId = req.params.wishId
+
+  if (!/^[1-9][0-9]*$/.test(wishId) ||
+      Number(wishId) > 2147483647) {
+    return res.status(400).json({
+      error: 'Invalid gift ID'
+    })
+  }
+
+  var yearStart = new Date().getFullYear() + '-01-01 00:00:00'
+
+  pool.getConnection(function (err, connection) {
+    if (err) {
+      console.error('Delete gift connection error:', err.code)
+      return res.status(503).json({
+        error: 'Database service unavailable'
+      })
+    }
+
+    function rollback(error, status, message) {
+      if (error) {
+        console.error('Delete gift transaction error:', error.code)
+      }
+
+      connection.rollback(function (rollbackError) {
+        if (rollbackError) {
+          connection.destroy()
+        } else {
+          connection.release()
+        }
+
+        res.status(status || 500).json({
+          error: message || 'Unable to delete gift'
+        })
+      })
+    }
+
+    connection.beginTransaction(function (transactionError) {
+      if (transactionError) {
+        connection.destroy()
+        return res.status(500).json({
+          error: 'Unable to start gift transaction'
+        })
+      }
+
+      connection.query(
+        'SELECT wishId, itemId FROM wishes ' +
+        'WHERE wishId = ? AND userId = ? ' +
+        'AND createDate >= ? FOR UPDATE',
+        [wishId, req.mobileUser.userId, yearStart],
+        function (lookupError, rows) {
+          if (lookupError) return rollback(lookupError)
+
+          if (!rows.length) {
+            return rollback(null, 404, 'Gift not found')
+          }
+
+          var itemId = rows[0].itemId
+
+          connection.query(
+            'DELETE FROM wishes ' +
+            'WHERE wishId = ? AND userId = ?',
+            [wishId, req.mobileUser.userId],
+            function (deleteError, result) {
+              if (deleteError) return rollback(deleteError)
+
+              if (result.affectedRows !== 1) {
+                return rollback(null, 404, 'Gift not found')
+              }
+
+              connection.query(
+                'DELETE FROM items WHERE itemId = ? ' +
+                'AND NOT EXISTS (' +
+                'SELECT 1 FROM wishes WHERE itemId = ?)',
+                [itemId, itemId],
+                function (cleanupError) {
+                  if (cleanupError) return rollback(cleanupError)
+
+                  connection.commit(function (commitError) {
+                    if (commitError) return rollback(commitError)
+
+                    connection.release()
+
+                    res.status(200).json({
+                      status: 'success',
+                      wishId: Number(wishId),
+                      deleted: true
+                    })
+                  })
+                }
+              )
+            }
+          )
+        }
+      )
+    })
+  })
+})
+
 module.exports = router
