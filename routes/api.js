@@ -844,4 +844,106 @@ router.delete('/me/gifts/:wishId', mobileAuth, function (req, res) {
   })
 })
 
+
+router.get('/me/gifts/history', mobileAuth, function (req, res) {
+  var currentYear = new Date().getFullYear()
+  var currentYearStart = currentYear + '-01-01 00:00:00'
+  var requestedYear = req.query.year
+
+  if (requestedYear === undefined) {
+    return pool.query(
+      'SELECT YEAR(wishes.createDate) AS year, ' +
+      'COUNT(*) AS giftCount, ' +
+      'COALESCE(SUM(items.price), 0) AS totalValue ' +
+      'FROM wishes ' +
+      'INNER JOIN items ON wishes.itemId = items.itemId ' +
+      'WHERE wishes.userId = ? ' +
+      'AND wishes.createDate < ? ' +
+      'GROUP BY YEAR(wishes.createDate) ' +
+      'ORDER BY year DESC',
+      [req.mobileUser.userId, currentYearStart],
+      function (err, rows) {
+        if (err) {
+          console.error('Gift history years error:', err.code)
+          return res.status(500).json({
+            error: 'Unable to retrieve gift history'
+          })
+        }
+
+        res.status(200).json({
+          status: 'success',
+          years: rows.map(function (row) {
+            return {
+              year: Number(row.year),
+              giftCount: Number(row.giftCount),
+              totalValue: Number(row.totalValue)
+            }
+          })
+        })
+      }
+    )
+  }
+
+  if (typeof requestedYear !== 'string' ||
+      !/^[0-9]{4}$/.test(requestedYear) ||
+      Number(requestedYear) < 1000 ||
+      Number(requestedYear) >= currentYear) {
+    return res.status(400).json({
+      error: 'A valid previous calendar year is required'
+    })
+  }
+
+  var year = Number(requestedYear)
+  var yearStart = year + '-01-01 00:00:00'
+  var nextYearStart = (year + 1) + '-01-01 00:00:00'
+
+  pool.query(
+    'SELECT wishes.wishId, ' +
+    'items.`desc` AS description, ' +
+    'items.url, items.price, wishes.mustHave, ' +
+    'wishes.createDate ' +
+    'FROM wishes ' +
+    'INNER JOIN items ON wishes.itemId = items.itemId ' +
+    'WHERE wishes.userId = ? ' +
+    'AND wishes.createDate >= ? ' +
+    'AND wishes.createDate < ? ' +
+    'ORDER BY wishes.createDate DESC, wishes.wishId DESC',
+    [req.mobileUser.userId, yearStart, nextYearStart],
+    function (err, rows) {
+      if (err) {
+        console.error('Gift history database error:', err.code)
+        return res.status(500).json({
+          error: 'Unable to retrieve gift history'
+        })
+      }
+
+      var gifts = rows.map(function (gift) {
+        return {
+          wishId: gift.wishId,
+          description: gift.description,
+          url: typeof gift.url === 'string'
+            ? gift.url.trim()
+            : '',
+          price: Number(gift.price),
+          mustHave: Boolean(gift.mustHave),
+          createDate: gift.createDate
+        }
+      })
+
+      var totalCents = gifts.reduce(function (total, gift) {
+        return total + Math.round(gift.price * 100)
+      }, 0)
+
+      res.status(200).json({
+        status: 'success',
+        year: year,
+        giftCount: gifts.length,
+        totalValue: totalCents / 100,
+        readOnly: true,
+        gifts: gifts
+      })
+    }
+  )
+})
+
 module.exports = router
