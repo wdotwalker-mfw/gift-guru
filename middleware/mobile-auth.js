@@ -1,4 +1,8 @@
 var jwt = require('jsonwebtoken')
+var mysql = require('mysql')
+var dbconfig = require('../config/database')
+
+var pool = mysql.createPool(dbconfig.connection)
 
 module.exports = function (req, res, next) {
   var authorization = req.headers.authorization
@@ -45,11 +49,30 @@ module.exports = function (req, res, next) {
       })
     }
 
-    req.mobileUser = {
-      userId: decoded.sub,
-      username: decoded.username
-    }
+    pool.query(
+      'SELECT userId, username FROM users WHERE userId = ? LIMIT 1',
+      [decoded.sub],
+      function (dbError, rows) {
+        if (dbError) {
+          console.error('Mobile account validation error:', dbError.code)
+          return res.status(503).json({
+            error: 'Authentication service unavailable'
+          })
+        }
 
-    next()
+        if (!rows.length || rows[0].username !== decoded.username) {
+          return res.status(401).json({
+            error: 'Invalid or inactive user account'
+          })
+        }
+
+        req.mobileUser = {
+          userId: rows[0].userId,
+          username: rows[0].username
+        }
+
+        next()
+      }
+    )
   })
 }
