@@ -30,6 +30,21 @@ module.exports = function (req, res, next) {
       })
     }
 
+    if (
+      !decoded ||
+      typeof decoded !== 'object' ||
+      !Number.isInteger(decoded.exp) ||
+      typeof decoded.sub !== 'string' ||
+      !/^[1-9][0-9]*$/.test(decoded.sub) ||
+      Number(decoded.sub) > 2147483647 ||
+      typeof decoded.username !== 'string' ||
+      !decoded.username.trim()
+    ) {
+      return res.status(401).json({
+        error: 'Invalid authentication token'
+      })
+    }
+
     req.mobileUser = {
       userId: decoded.sub,
       username: decoded.username

@@ -1,5 +1,11 @@
 var express = require('express')
 var router = express.Router()
+
+router.use(function (req, res, next) {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Pragma', 'no-cache')
+  next()
+})
 var mysql = require('mysql')
 var bcrypt = require('bcrypt-nodejs')
 var jwt = require('jsonwebtoken')
@@ -15,7 +21,9 @@ router.get('/health', function (req, res) {
   })
 })
 
-router.post('/login', function (req, res) {
+var loginRateLimit = require('../middleware/login-rate-limit')
+
+router.post('/login', loginRateLimit, function (req, res) {
   var username = req.body && req.body.username
   var password = req.body && req.body.password
   var secret = process.env.MOBILE_JWT_SECRET
@@ -50,39 +58,46 @@ router.post('/login', function (req, res) {
         })
       }
 
-      if (!rows.length ||
-          !bcrypt.compareSync(password, rows[0].password)) {
-        return res.status(401).json({
-          error: 'Invalid username or password'
+      try {
+        if (!rows.length ||
+            !bcrypt.compareSync(password, rows[0].password)) {
+          return res.status(401).json({
+            error: 'Invalid username or password'
+          })
+        }
+
+        var user = rows[0]
+
+        var token = jwt.sign(
+          { username: user.username },
+          secret,
+          {
+            algorithm: 'HS256',
+            subject: String(user.userId),
+            issuer: 'gift-guru-api',
+            audience: 'gift-guru-ios',
+            expiresIn: '15m'
+          }
+        )
+
+        res.status(200).json({
+          status: 'success',
+          token: token,
+          tokenType: 'Bearer',
+          expiresIn: 900,
+          user: {
+            userId: user.userId,
+            name: user.name,
+            username: user.username,
+            email: user.email
+          }
+        })
+      } catch (authError) {
+        console.error('Mobile authentication error:', authError.name)
+        return res.status(500).json({
+          error: 'Unable to process login'
         })
       }
-
-      var user = rows[0]
-
-      var token = jwt.sign(
-        { username: user.username },
-        secret,
-        {
-          algorithm: 'HS256',
-          subject: String(user.userId),
-          issuer: 'gift-guru-api',
-          audience: 'gift-guru-ios',
-          expiresIn: '15m'
-        }
-      )
-
-      res.status(200).json({
-        status: 'success',
-        token: token,
-        tokenType: 'Bearer',
-        expiresIn: 900,
-        user: {
-          userId: user.userId,
-          name: user.name,
-          username: user.username,
-          email: user.email
-        }
-      })
     }
   )
 })

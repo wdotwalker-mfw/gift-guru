@@ -34,6 +34,38 @@ app.use(express.static(path.join(__dirname, 'public')))
 app.use(cookieParser())
 app.use(bodyParser.json())
 app.use(bodyParser.urlencoded({ extended: false }))
+app.use('/api/v1', apiRouter)
+
+app.use('/api/v1', function (req, res) {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Pragma', 'no-cache')
+  res.status(404).json({
+    error: 'API endpoint not found'
+  })
+})
+
+app.use('/api/v1', function (err, req, res, next) {
+  if (res.headersSent) return next(err)
+
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Pragma', 'no-cache')
+
+  var status = err.status || err.statusCode || 500
+
+  if (!Number.isInteger(status) ||
+      status < 400 || status > 599) {
+    status = 500
+  }
+
+  console.error('Mobile API error:', err.name)
+
+  res.status(status).json({
+    error: status >= 500
+      ? 'Internal server error'
+      : 'Invalid API request'
+  })
+})
+
 app.use(session({
   secret: process.env.SESSION_SECRET,
   resave: false,
@@ -55,7 +87,6 @@ app.use('/login', loginRouter)
 app.use('/register', registerRouter)
 app.use('/items', itemRouter)
 app.use('/friends', friendsRouter)
-app.use('/api/v1', apiRouter)
 
 // catch 404 and forward to error handler
 app.use(function (req, res, next) {
