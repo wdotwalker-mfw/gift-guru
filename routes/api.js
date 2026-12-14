@@ -363,4 +363,384 @@ router.delete('/gifts/:wishId/purchase', mobileAuth, function (req, res) {
   )
 })
 
+
+router.get('/me/purchases', mobileAuth, function (req, res) {
+  var yearStart = new Date().getFullYear() + '-01-01 00:00:00'
+
+  pool.query(
+    'SELECT wishes.wishId, items.`desc` AS description, ' +
+    'items.url, items.price, wishes.mustHave, ' +
+    'wishes.createDate, users.userId AS recipientId, ' +
+    'users.name AS recipientName ' +
+    'FROM wishes ' +
+    'INNER JOIN items ON wishes.itemId = items.itemId ' +
+    'INNER JOIN users ON wishes.userId = users.userId ' +
+    'WHERE wishes.purchasedByUserId = ? ' +
+    'AND wishes.purchaseStatus = 1 ' +
+    'AND wishes.userId <> ? ' +
+    'AND wishes.createDate >= ? ' +
+    'ORDER BY users.name ASC, users.userId ASC, wishes.wishId DESC',
+    [
+      req.mobileUser.userId,
+      req.mobileUser.userId,
+      yearStart
+    ],
+    function (err, rows) {
+      if (err) {
+        console.error('My purchases database error:', err.code)
+        return res.status(500).json({
+          error: 'Unable to retrieve purchases'
+        })
+      }
+
+      res.status(200).json({
+        status: 'success',
+        purchases: rows.map(function (gift) {
+          return {
+            wishId: gift.wishId,
+            recipientId: gift.recipientId,
+            recipientName: gift.recipientName,
+            description: gift.description,
+            url: typeof gift.url === 'string' ? gift.url.trim() : '',
+            price: Number(gift.price),
+            mustHave: Boolean(gift.mustHave),
+            purchaseStatus: true,
+            purchasedByMe: true,
+            canUnpurchase: true,
+            createDate: gift.createDate
+          }
+        })
+      })
+    }
+  )
+})
+
+
+router.post('/me/gifts', mobileAuth, function (req, res) {
+  var body = req.body || {}
+
+  if (typeof body.description !== 'string' ||
+      !body.description.trim() ||
+      body.description.trim().length > 500) {
+    return res.status(400).json({
+      error: 'Description must contain 1 to 500 characters'
+    })
+  }
+
+  if (typeof body.url !== 'string' ||
+      !body.url.trim() ||
+      body.url.trim().length > 4096) {
+    return res.status(400).json({
+      error: 'A valid product URL is required'
+    })
+  }
+
+  var productUrl
+
+  try {
+    productUrl = new URL(body.url.trim())
+
+    if (!['http:', 'https:'].includes(productUrl.protocol) ||
+        !productUrl.hostname ||
+        productUrl.username ||
+        productUrl.password ||
+        productUrl.href.length > 4096) {
+      throw new Error('Invalid URL')
+    }
+  } catch (err) {
+    return res.status(400).json({
+      error: 'Product URL must be a valid HTTP or HTTPS URL'
+    })
+  }
+
+  if (typeof body.price !== 'number' ||
+      !Number.isFinite(body.price) ||
+      body.price < 0 ||
+      body.price > 99999999.99 ||
+      Math.abs(body.price * 100 -
+        Math.round(body.price * 100)) > 0.000001) {
+    return res.status(400).json({
+      error: 'Price must be a valid non-negative amount with up to two decimal places'
+    })
+  }
+
+  if (body.mustHave !== undefined &&
+      typeof body.mustHave !== 'boolean') {
+    return res.status(400).json({
+      error: 'Must Have must be true or false'
+    })
+  }
+
+  var description = body.description.trim()
+  var url = productUrl.href
+  var price = body.price.toFixed(2)
+  var mustHave = body.mustHave === true
+
+  pool.getConnection(function (err, connection) {
+    if (err) {
+      console.error('Add gift connection error:', err.code)
+      return res.status(503).json({
+        error: 'Database service unavailable'
+      })
+    }
+
+    function rollback(error) {
+      console.error('Add gift transaction error:', error.code)
+
+      connection.rollback(function (rollbackError) {
+        if (rollbackError) {
+          connection.destroy()
+        } else {
+          connection.release()
+        }
+
+        res.status(500).json({
+          error: 'Unable to add gift'
+        })
+      })
+    }
+
+    connection.beginTransaction(function (transactionError) {
+      if (transactionError) {
+        connection.destroy()
+        return res.status(500).json({
+          error: 'Unable to start gift transaction'
+        })
+      }
+
+      connection.query(
+        'INSERT INTO items (`desc`, url, price) VALUES (?, ?, ?)',
+        [description, url, price],
+        function (itemError, item) {
+          if (itemError) return rollback(itemError)
+
+          connection.query(
+            'INSERT INTO wishes ' +
+            '(itemId, userId, mustHave, purchaseStatus, purchasedByUserId) ' +
+            'VALUES (?, ?, ?, 0, NULL)',
+            [
+              item.insertId,
+              req.mobileUser.userId,
+              mustHave ? 1 : 0
+            ],
+            function (wishError, wish) {
+              if (wishError) return rollback(wishError)
+
+              connection.query(
+                'SELECT createDate FROM wishes WHERE wishId = ?',
+                [wish.insertId],
+                function (readError, rows) {
+                  if (readError) return rollback(readError)
+
+                  if (!rows.length) {
+                    return rollback(new Error('Gift not found'))
+                  }
+
+                  connection.commit(function (commitError) {
+                    if (commitError) return rollback(commitError)
+
+                    connection.release()
+
+                    res.status(201).json({
+                      status: 'success',
+                      gift: {
+                        wishId: wish.insertId,
+                        description: description,
+                        url: url,
+                        price: Number(price),
+                        mustHave: mustHave,
+                        createDate: rows[0].createDate
+                      }
+                    })
+                  })
+                }
+              )
+            }
+          )
+        }
+      )
+    })
+  })
+})
+
+
+router.put('/me/gifts/:wishId', mobileAuth, function (req, res) {
+  var wishId = req.params.wishId
+  var body = req.body || {}
+
+  if (!/^[1-9][0-9]*$/.test(wishId) ||
+      Number(wishId) > 2147483647) {
+    return res.status(400).json({
+      error: 'Invalid gift ID'
+    })
+  }
+
+  if (typeof body.description !== 'string' ||
+      !body.description.trim() ||
+      body.description.trim().length > 500) {
+    return res.status(400).json({
+      error: 'Description must contain 1 to 500 characters'
+    })
+  }
+
+  if (typeof body.url !== 'string' ||
+      !body.url.trim() ||
+      body.url.trim().length > 4096) {
+    return res.status(400).json({
+      error: 'A valid product URL is required'
+    })
+  }
+
+  var productUrl
+
+  try {
+    productUrl = new URL(body.url.trim())
+
+    if (!['http:', 'https:'].includes(productUrl.protocol) ||
+        !productUrl.hostname ||
+        productUrl.username ||
+        productUrl.password ||
+        productUrl.href.length > 4096) {
+      throw new Error('Invalid URL')
+    }
+  } catch (err) {
+    return res.status(400).json({
+      error: 'Product URL must be a valid HTTP or HTTPS URL'
+    })
+  }
+
+  if (typeof body.price !== 'number' ||
+      !Number.isFinite(body.price) ||
+      body.price < 0 ||
+      body.price > 99999999.99 ||
+      Math.abs(body.price * 100 -
+        Math.round(body.price * 100)) > 0.000001) {
+    return res.status(400).json({
+      error: 'Price must be a valid non-negative amount with up to two decimal places'
+    })
+  }
+
+  if (body.mustHave !== undefined &&
+      typeof body.mustHave !== 'boolean') {
+    return res.status(400).json({
+      error: 'Must Have must be true or false'
+    })
+  }
+
+  var description = body.description.trim()
+  var url = productUrl.href
+  var price = body.price.toFixed(2)
+  var yearStart = new Date().getFullYear() + '-01-01 00:00:00'
+
+  pool.getConnection(function (err, connection) {
+    if (err) {
+      console.error('Edit gift connection error:', err.code)
+      return res.status(503).json({
+        error: 'Database service unavailable'
+      })
+    }
+
+    function rollback(error, status, message) {
+      if (error) {
+        console.error('Edit gift transaction error:', error.code)
+      }
+
+      connection.rollback(function (rollbackError) {
+        if (rollbackError) {
+          connection.destroy()
+        } else {
+          connection.release()
+        }
+
+        res.status(status || 500).json({
+          error: message || 'Unable to edit gift'
+        })
+      })
+    }
+
+    connection.beginTransaction(function (transactionError) {
+      if (transactionError) {
+        connection.destroy()
+        return res.status(500).json({
+          error: 'Unable to start gift transaction'
+        })
+      }
+
+      connection.query(
+        'SELECT wishId, itemId, mustHave, createDate ' +
+        'FROM wishes WHERE wishId = ? AND userId = ? ' +
+        'AND createDate >= ? FOR UPDATE',
+        [wishId, req.mobileUser.userId, yearStart],
+        function (lookupError, rows) {
+          if (lookupError) return rollback(lookupError)
+
+          if (!rows.length) {
+            return rollback(null, 404, 'Gift not found')
+          }
+
+          var existing = rows[0]
+
+          var mustHave = body.mustHave === undefined
+            ? Boolean(existing.mustHave)
+            : body.mustHave
+
+          connection.query(
+            'INSERT INTO items (`desc`, url, price) VALUES (?, ?, ?)',
+            [description, url, price],
+            function (itemError, item) {
+              if (itemError) return rollback(itemError)
+
+              connection.query(
+                'UPDATE wishes SET itemId = ?, mustHave = ? ' +
+                'WHERE wishId = ? AND userId = ?',
+                [
+                  item.insertId,
+                  mustHave ? 1 : 0,
+                  wishId,
+                  req.mobileUser.userId
+                ],
+                function (updateError, result) {
+                  if (updateError) return rollback(updateError)
+
+                  if (result.affectedRows !== 1) {
+                    return rollback(null, 404, 'Gift not found')
+                  }
+
+                  connection.query(
+                    'DELETE FROM items WHERE itemId = ? ' +
+                    'AND NOT EXISTS (' +
+                    'SELECT 1 FROM wishes WHERE itemId = ?)',
+                    [existing.itemId, existing.itemId],
+                    function (cleanupError) {
+                      if (cleanupError) return rollback(cleanupError)
+
+                      connection.commit(function (commitError) {
+                        if (commitError) return rollback(commitError)
+
+                        connection.release()
+
+                        res.status(200).json({
+                          status: 'success',
+                          gift: {
+                            wishId: Number(wishId),
+                            description: description,
+                            url: url,
+                            price: Number(price),
+                            mustHave: mustHave,
+                            createDate: existing.createDate
+                          }
+                        })
+                      })
+                    }
+                  )
+                }
+              )
+            }
+          )
+        }
+      )
+    })
+  })
+})
+
 module.exports = router
