@@ -104,6 +104,7 @@ router.post('/login', loginRateLimit, function (req, res) {
 
 
 var mobileAuth = require('../middleware/mobile-auth')
+var items = require('../actions/items')
 
 router.get('/me', mobileAuth, function (req, res) {
   pool.query(
@@ -944,6 +945,61 @@ router.get('/me/gifts/history', mobileAuth, function (req, res) {
       })
     }
   )
+})
+
+
+var autoFillRateLimit = require('express-rate-limit').rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: function (req) {
+    return 'autofill:' + String(req.mobileUser.userId)
+  },
+  message: {
+    error: 'Too many AutoFill requests. Please try again in a few minutes.'
+  }
+})
+
+router.post('/items/fetch-metadata', mobileAuth, autoFillRateLimit, function (req, res) {
+  var url = req.body && req.body.url
+
+  if (typeof url !== 'string' || !url.trim() || url.length > 4096) {
+    return res.status(400).json({
+      error: 'A valid product URL is required'
+    })
+  }
+
+  items.fetchItemMetadata(url.trim(), function (err, data) {
+
+    if (!err && (!data || ![
+      data.desc,
+      data.price,
+      data.image,
+      data.size,
+      data.color
+    ].some(value => typeof value === 'string' && value.trim()))) {
+      return res.status(422).json({
+        error: 'No product information found. Please enter gift details manually.'
+      })
+    }
+
+    if (err) {
+      console.error('Mobile product metadata error:', err.name)
+      return res.status(422).json({
+        error: 'Unable to retrieve product information'
+      })
+    }
+
+    res.status(200).json({
+      status: 'success',
+      desc: data.desc,
+      price: data.price,
+      image: data.image || '',
+      size: data.size || '',
+      color: data.color || ''
+    })
+  })
 })
 
 module.exports = router
