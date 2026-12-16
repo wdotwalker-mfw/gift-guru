@@ -5,6 +5,19 @@
  */
 
 require('dotenv').config()
+
+var maintenanceLock = null
+
+async function startBackend () {
+  if (process.env.NODE_ENV === 'development') {
+    var lock = require('../utils/photo-maintenance-lock')
+    maintenanceLock = await lock.acquireLock('backend')
+  }
+
+  runBackend()
+}
+
+function runBackend () {
 var app = require('../app')
 var debug = require('debug')('xmas:server')
 var http = require('http')
@@ -29,6 +42,41 @@ var server = http.createServer(app)
 server.listen(port, '127.0.0.1')
 server.on('error', onError)
 server.on('listening', onListening)
+
+var shuttingDown = false
+
+function shutdown () {
+  if (shuttingDown) return
+  shuttingDown = true
+
+  console.log('Graceful backend shutdown started')
+
+  var deadline = setTimeout(function () {
+    console.error('Shutdown timed out; maintenance lock retained')
+    process.exit(1)
+  }, 30000)
+
+  server.close(async function (error) {
+    clearTimeout(deadline)
+
+    if (error) {
+      console.error('HTTP shutdown failed; maintenance lock retained')
+      process.exit(1)
+    }
+
+    // HTTP closure alone cannot prove that all detached
+    // photograph operations have finished.
+    // Retain the lock until offline verification.
+    if (maintenanceLock) {
+      console.log('Maintenance lock retained for offline verification')
+    }
+
+    process.exit(0)
+  })
+}
+
+process.once('SIGINT', shutdown)
+process.once('SIGTERM', shutdown)
 
 /**
  * Normalize a port into a number, string, or false.
@@ -87,3 +135,14 @@ function onListening () {
     : 'port ' + addr.port
   debug('Listening on ' + bind)
 }
+
+}
+
+startBackend().catch(function (error) {
+  console.error(
+    'Backend startup refused:',
+    error.code || error.message
+  )
+
+  process.exit(1)
+})

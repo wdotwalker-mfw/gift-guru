@@ -2,6 +2,7 @@ var mysql = require('mysql')
 var dbconfig = require('../config/database')
 
 var pool = mysql.createPool(dbconfig.connection)
+var photoStorage = require('../utils/photo-storage')
 
 // add scraper deps
 var safeFetch = require('../config/safe-fetch')
@@ -48,9 +49,112 @@ module.exports = {
     })
   },
   removeWish: function (wishId, userId, done) {
-    pool.query('DELETE FROM wishes WHERE wishId = ? AND userId = ?', [wishId, userId], function (err, result) {
+    if (
+      !/^[1-9][0-9]*$/.test(String(wishId)) ||
+      Number(wishId) > 2147483647 ||
+      !/^[1-9][0-9]*$/.test(String(userId)) ||
+      Number(userId) > 2147483647
+    ) {
+      return done(null, false)
+    }
+
+    var year = new Date().getFullYear()
+
+    pool.getConnection(function (err, connection) {
       if (err) return done(err)
-      return done(null, result.affectedRows > 0)
+
+      function rollback(error, result) {
+        connection.rollback(function (rollbackError) {
+          if (rollbackError) {
+            connection.destroy()
+          } else {
+            connection.release()
+          }
+
+          return done(error || rollbackError || null, result)
+        })
+      }
+
+      connection.beginTransaction(function (transactionError) {
+        if (transactionError) {
+          connection.destroy()
+          return done(transactionError)
+        }
+
+        connection.query(
+          'SELECT wishId FROM wishes ' +
+          'WHERE wishId = ? AND userId = ? ' +
+          'AND createDate >= ? AND createDate < ? FOR UPDATE',
+          [
+            wishId,
+            userId,
+            yearStart(year),
+            yearStart(year + 1)
+          ],
+          function (lookupError, rows) {
+            if (lookupError) return rollback(lookupError)
+
+            if (rows.length !== 1) {
+              return rollback(null, false)
+            }
+
+            connection.query(
+              'SELECT storageKey FROM gift_photos ' +
+              'WHERE wishId = ? FOR UPDATE',
+              [wishId],
+              function (photoError, photos) {
+                if (photoError) return rollback(photoError)
+
+                var storageKey = photos.length
+                  ? photos[0].storageKey
+                  : null
+
+                connection.query(
+                  'DELETE FROM wishes ' +
+                  'WHERE wishId = ? AND userId = ?',
+                  [wishId, userId],
+                  function (deleteError, result) {
+                    if (deleteError) {
+                      return rollback(deleteError)
+                    }
+
+                    if (result.affectedRows !== 1) {
+                      return rollback(null, false)
+                    }
+
+                    connection.commit(async function (commitError) {
+                      if (commitError) {
+                        connection.destroy()
+
+                        console.error(
+                          'Website gift deletion commit uncertain; photo cleanup deferred'
+                        )
+
+                        return done(commitError)
+                      }
+
+                      connection.release()
+
+                      if (storageKey) {
+                        try {
+                          await photoStorage.deletePhoto(storageKey)
+                        } catch (error) {
+                          console.error(
+                            'Website photo cleanup deferred:',
+                            error.code || error.name
+                          )
+                        }
+                      }
+
+                      return done(null, true)
+                    })
+                  }
+                )
+              }
+            )
+          }
+        )
+      })
     })
   },
   purchaseWish: function (wishId, purchasedByUserId, done) {
