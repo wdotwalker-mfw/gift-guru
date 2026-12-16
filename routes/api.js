@@ -135,7 +135,7 @@ router.get('/me/gifts', mobileAuth, function (req, res) {
   var yearStart = new Date().getFullYear() + '-01-01 00:00:00'
 
   pool.query(
-    'SELECT wishes.wishId, items.`desc` AS description, items.url, items.price, wishes.mustHave, wishes.createDate ' +
+    'SELECT wishes.wishId, items.`desc` AS description, items.url, items.price, items.imageUrl, items.size, items.color, wishes.mustHave, wishes.createDate ' +
     'FROM wishes INNER JOIN items ON wishes.itemId = items.itemId ' +
     'WHERE wishes.userId = ? AND wishes.createDate >= ? ' +
     'ORDER BY wishes.createDate DESC, wishes.wishId DESC',
@@ -156,6 +156,9 @@ router.get('/me/gifts', mobileAuth, function (req, res) {
             description: gift.description,
             url: typeof gift.url === 'string' ? gift.url.trim() : '',
             price: Number(gift.price),
+            imageUrl: gift.imageUrl,
+            size: gift.size,
+            color: gift.color,
             mustHave: Boolean(gift.mustHave),
             createDate: gift.createDate
           }
@@ -224,7 +227,8 @@ router.get('/friends/:userId/gifts', mobileAuth, function (req, res) {
 
       pool.query(
         'SELECT wishes.wishId, items.`desc` AS description, ' +
-        'items.url, items.price, wishes.mustHave, ' +
+        'items.url, items.price, items.imageUrl, items.size, items.color, ' +
+        'wishes.mustHave, ' +
         'wishes.purchaseStatus, wishes.purchasedByUserId, ' +
         'wishes.createDate FROM wishes ' +
         'INNER JOIN items ON wishes.itemId = items.itemId ' +
@@ -253,6 +257,9 @@ router.get('/friends/:userId/gifts', mobileAuth, function (req, res) {
                 description: gift.description,
                 url: typeof gift.url === 'string' ? gift.url.trim() : '',
                 price: Number(gift.price),
+                imageUrl: gift.imageUrl,
+                size: gift.size,
+                color: gift.color,
                 mustHave: Boolean(gift.mustHave),
                 purchaseStatus: purchased,
                 purchasedByMe: purchasedByMe,
@@ -370,7 +377,8 @@ router.get('/me/purchases', mobileAuth, function (req, res) {
 
   pool.query(
     'SELECT wishes.wishId, items.`desc` AS description, ' +
-    'items.url, items.price, wishes.mustHave, ' +
+    'items.url, items.price, items.imageUrl, items.size, items.color, ' +
+    'wishes.mustHave, ' +
     'wishes.createDate, users.userId AS recipientId, ' +
     'users.name AS recipientName ' +
     'FROM wishes ' +
@@ -404,6 +412,9 @@ router.get('/me/purchases', mobileAuth, function (req, res) {
             description: gift.description,
             url: typeof gift.url === 'string' ? gift.url.trim() : '',
             price: Number(gift.price),
+            imageUrl: gift.imageUrl,
+            size: gift.size,
+            color: gift.color,
             mustHave: Boolean(gift.mustHave),
             purchaseStatus: true,
             purchasedByMe: true,
@@ -472,6 +483,76 @@ router.post('/me/gifts', mobileAuth, function (req, res) {
     })
   }
 
+  var imageUrl = null
+  var size = null
+  var color = null
+
+  if (body.imageUrl !== undefined && body.imageUrl !== null) {
+    if (typeof body.imageUrl !== 'string' ||
+        body.imageUrl.trim().length > 4096) {
+      return res.status(400).json({
+        error: 'Image URL must contain no more than 4096 characters'
+      })
+    }
+
+    if (body.imageUrl.trim()) {
+      try {
+        var parsedImage = new URL(body.imageUrl.trim())
+        var hostname = parsedImage.hostname.toLowerCase()
+
+        if (hostname.startsWith('[') &&
+            hostname.endsWith(']')) {
+          hostname = hostname.slice(1, -1)
+        }
+
+        while (hostname.endsWith('.')) {
+          hostname = hostname.slice(0, -1)
+        }
+
+        if (parsedImage.protocol !== 'https:' ||
+            parsedImage.username ||
+            parsedImage.password ||
+            (parsedImage.port && parsedImage.port !== '443') ||
+            parsedImage.href.length > 4096 ||
+            require('ipaddr.js').isValid(hostname) ||
+            !hostname.includes('.') ||
+            hostname.endsWith('.localhost') ||
+            hostname.endsWith('.local') ||
+            hostname.endsWith('.internal')) {
+          throw new Error('Invalid image URL')
+        }
+
+        imageUrl = parsedImage.href
+      } catch (err) {
+        return res.status(400).json({
+          error: 'Image URL must be a valid public HTTPS URL'
+        })
+      }
+    }
+  }
+
+  if (body.size !== undefined && body.size !== null) {
+    if (typeof body.size !== 'string' ||
+        body.size.trim().length > 100) {
+      return res.status(400).json({
+        error: 'Size must contain no more than 100 characters'
+      })
+    }
+
+    size = body.size.trim() || null
+  }
+
+  if (body.color !== undefined && body.color !== null) {
+    if (typeof body.color !== 'string' ||
+        body.color.trim().length > 150) {
+      return res.status(400).json({
+        error: 'Color must contain no more than 150 characters'
+      })
+    }
+
+    color = body.color.trim() || null
+  }
+
   var description = body.description.trim()
   var url = productUrl.href
   var price = body.price.toFixed(2)
@@ -510,8 +591,8 @@ router.post('/me/gifts', mobileAuth, function (req, res) {
       }
 
       connection.query(
-        'INSERT INTO items (`desc`, url, price) VALUES (?, ?, ?)',
-        [description, url, price],
+        'INSERT INTO items (`desc`, url, price, imageUrl, size, color) VALUES (?, ?, ?, ?, ?, ?)',
+        [description, url, price, imageUrl, size, color],
         function (itemError, item) {
           if (itemError) return rollback(itemError)
 
@@ -549,6 +630,9 @@ router.post('/me/gifts', mobileAuth, function (req, res) {
                         description: description,
                         url: url,
                         price: Number(price),
+                        imageUrl: imageUrl,
+                        size: size,
+                        color: color,
                         mustHave: mustHave,
                         createDate: rows[0].createDate
                       }
@@ -628,6 +712,76 @@ router.put('/me/gifts/:wishId', mobileAuth, function (req, res) {
     })
   }
 
+  var imageUrl = null
+  var size = null
+  var color = null
+
+  if (body.imageUrl !== undefined && body.imageUrl !== null) {
+    if (typeof body.imageUrl !== 'string' ||
+        body.imageUrl.trim().length > 4096) {
+      return res.status(400).json({
+        error: 'Image URL must contain no more than 4096 characters'
+      })
+    }
+
+    if (body.imageUrl.trim()) {
+      try {
+        var parsedImage = new URL(body.imageUrl.trim())
+        var hostname = parsedImage.hostname.toLowerCase()
+
+        if (hostname.startsWith('[') &&
+            hostname.endsWith(']')) {
+          hostname = hostname.slice(1, -1)
+        }
+
+        while (hostname.endsWith('.')) {
+          hostname = hostname.slice(0, -1)
+        }
+
+        if (parsedImage.protocol !== 'https:' ||
+            parsedImage.username ||
+            parsedImage.password ||
+            (parsedImage.port && parsedImage.port !== '443') ||
+            parsedImage.href.length > 4096 ||
+            require('ipaddr.js').isValid(hostname) ||
+            !hostname.includes('.') ||
+            hostname.endsWith('.localhost') ||
+            hostname.endsWith('.local') ||
+            hostname.endsWith('.internal')) {
+          throw new Error('Invalid image URL')
+        }
+
+        imageUrl = parsedImage.href
+      } catch (err) {
+        return res.status(400).json({
+          error: 'Image URL must be a valid public HTTPS URL'
+        })
+      }
+    }
+  }
+
+  if (body.size !== undefined && body.size !== null) {
+    if (typeof body.size !== 'string' ||
+        body.size.trim().length > 100) {
+      return res.status(400).json({
+        error: 'Size must contain no more than 100 characters'
+      })
+    }
+
+    size = body.size.trim() || null
+  }
+
+  if (body.color !== undefined && body.color !== null) {
+    if (typeof body.color !== 'string' ||
+        body.color.trim().length > 150) {
+      return res.status(400).json({
+        error: 'Color must contain no more than 150 characters'
+      })
+    }
+
+    color = body.color.trim() || null
+  }
+
   var description = body.description.trim()
   var url = productUrl.href
   var price = body.price.toFixed(2)
@@ -668,9 +822,11 @@ router.put('/me/gifts/:wishId', mobileAuth, function (req, res) {
       }
 
       connection.query(
-        'SELECT wishId, itemId, mustHave, createDate ' +
-        'FROM wishes WHERE wishId = ? AND userId = ? ' +
-        'AND createDate >= ? FOR UPDATE',
+        'SELECT wishes.wishId, wishes.itemId, wishes.mustHave, ' +
+        'wishes.createDate, items.imageUrl, items.size, items.color ' +
+        'FROM wishes INNER JOIN items ON wishes.itemId = items.itemId ' +
+        'WHERE wishes.wishId = ? AND wishes.userId = ? ' +
+        'AND wishes.createDate >= ? FOR UPDATE',
         [wishId, req.mobileUser.userId, yearStart],
         function (lookupError, rows) {
           if (lookupError) return rollback(lookupError)
@@ -681,13 +837,25 @@ router.put('/me/gifts/:wishId', mobileAuth, function (req, res) {
 
           var existing = rows[0]
 
+          if (body.imageUrl === undefined) {
+            imageUrl = existing.imageUrl
+          }
+
+          if (body.size === undefined) {
+            size = existing.size
+          }
+
+          if (body.color === undefined) {
+            color = existing.color
+          }
+
           var mustHave = body.mustHave === undefined
             ? Boolean(existing.mustHave)
             : body.mustHave
 
           connection.query(
-            'INSERT INTO items (`desc`, url, price) VALUES (?, ?, ?)',
-            [description, url, price],
+            'INSERT INTO items (`desc`, url, price, imageUrl, size, color) VALUES (?, ?, ?, ?, ?, ?)',
+            [description, url, price, imageUrl, size, color],
             function (itemError, item) {
               if (itemError) return rollback(itemError)
 
@@ -727,6 +895,9 @@ router.put('/me/gifts/:wishId', mobileAuth, function (req, res) {
                             description: description,
                             url: url,
                             price: Number(price),
+                            imageUrl: imageUrl,
+                            size: size,
+                            color: color,
                             mustHave: mustHave,
                             createDate: existing.createDate
                           }
@@ -901,7 +1072,8 @@ router.get('/me/gifts/history', mobileAuth, function (req, res) {
   pool.query(
     'SELECT wishes.wishId, ' +
     'items.`desc` AS description, ' +
-    'items.url, items.price, wishes.mustHave, ' +
+    'items.url, items.price, items.imageUrl, items.size, items.color, ' +
+    'wishes.mustHave, ' +
     'wishes.createDate ' +
     'FROM wishes ' +
     'INNER JOIN items ON wishes.itemId = items.itemId ' +
@@ -926,6 +1098,9 @@ router.get('/me/gifts/history', mobileAuth, function (req, res) {
             ? gift.url.trim()
             : '',
           price: Number(gift.price),
+          imageUrl: gift.imageUrl,
+          size: gift.size,
+          color: gift.color,
           mustHave: Boolean(gift.mustHave),
           createDate: gift.createDate
         }
