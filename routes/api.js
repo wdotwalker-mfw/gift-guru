@@ -276,7 +276,30 @@ router.get('/friends/:userId/gifts', mobileAuth, function (req, res) {
 })
 
 
-router.post('/gifts/:wishId/purchase', mobileAuth, function (req, res) {
+var withPurchaseTransaction = require('../utils/purchase-transaction')
+
+function handlePurchaseError(res, err, message) {
+  if (err.status === 401 || err.status === 409) {
+    return res.status(err.status).json({
+      error: err.message
+    })
+  }
+
+  if (err.code === 'ER_LOCK_DEADLOCK' ||
+      err.code === 'ER_LOCK_WAIT_TIMEOUT') {
+    return res.status(409).json({
+      error: 'Purchase conflict. Refresh and try again.'
+    })
+  }
+
+  console.error('Purchase transaction error:', err.code || err.name)
+
+  return res.status(500).json({
+    error: message
+  })
+}
+
+function updateIndividualPurchase(req, res, purchasing) {
   var wishId = req.params.wishId
 
   if (!/^[1-9][0-9]*$/.test(wishId) ||
@@ -286,89 +309,92 @@ router.post('/gifts/:wishId/purchase', mobileAuth, function (req, res) {
     })
   }
 
-  var yearStart = new Date().getFullYear() + '-01-01 00:00:00'
+  var userId = req.mobileUser.userId
+  var year = new Date().getFullYear()
+  var yearStart = year + '-01-01 00:00:00'
+  var nextYearStart = (year + 1) + '-01-01 00:00:00'
 
-  pool.query(
-    'UPDATE wishes SET purchaseStatus = 1, purchasedByUserId = ? ' +
-    'WHERE wishId = ? AND userId <> ? ' +
-    'AND createDate >= ? ' +
-    'AND COALESCE(purchaseStatus, 0) = 0',
-    [
-      req.mobileUser.userId,
+  var sql
+  var params
+
+  if (purchasing) {
+    sql = 'UPDATE wishes SET purchaseStatus = 1, purchasedByUserId = ? ' +
+      'WHERE wishId = ? AND userId <> ? ' +
+      'AND createDate >= ? AND createDate < ? ' +
+      'AND COALESCE(purchaseStatus, 0) = 0'
+
+    params = [
+      userId,
       wishId,
-      req.mobileUser.userId,
-      yearStart
-    ],
+      userId,
+      yearStart,
+      nextYearStart
+    ]
+  } else {
+    sql = 'UPDATE wishes SET purchaseStatus = 0, purchasedByUserId = NULL ' +
+      'WHERE wishId = ? AND purchasedByUserId = ? ' +
+      'AND userId <> ? AND purchaseStatus = 1 ' +
+      'AND createDate >= ? AND createDate < ?'
+
+    params = [
+      wishId,
+      userId,
+      userId,
+      yearStart,
+      nextYearStart
+    ]
+  }
+
+  withPurchaseTransaction(
+    pool,
+    userId,
+    function (connection, finish) {
+      connection.query(sql, params, function (err, result) {
+        if (err) {
+          return finish(err)
+        }
+
+        if (result.affectedRows !== 1) {
+          var conflict = new Error(
+            purchasing
+              ? 'Gift is unavailable for purchase'
+              : 'Unable to undo this purchase'
+          )
+
+          conflict.status = 409
+          return finish(conflict)
+        }
+
+        finish(null, {
+          status: 'success',
+          wishId: Number(wishId),
+          purchaseStatus: purchasing,
+          purchasedByMe: purchasing
+        })
+      })
+    },
     function (err, result) {
       if (err) {
-        console.error('Gift purchase error:', err.code)
-        return res.status(500).json({
-          error: 'Unable to purchase gift'
-        })
+        return handlePurchaseError(
+          res,
+          err,
+          purchasing
+            ? 'Unable to purchase gift'
+            : 'Unable to undo purchase'
+        )
       }
 
-      if (!result.affectedRows) {
-        return res.status(409).json({
-          error: 'Gift is unavailable for purchase'
-        })
-      }
-
-      res.status(200).json({
-        status: 'success',
-        wishId: Number(wishId),
-        purchaseStatus: true,
-        purchasedByMe: true
-      })
+      res.status(200).json(result)
     }
   )
+}
+
+router.post('/gifts/:wishId/purchase', mobileAuth, function (req, res) {
+  updateIndividualPurchase(req, res, true)
 })
 
-
 router.delete('/gifts/:wishId/purchase', mobileAuth, function (req, res) {
-  var wishId = req.params.wishId
-
-  if (!/^[1-9][0-9]*$/.test(wishId) ||
-      Number(wishId) > 2147483647) {
-    return res.status(400).json({
-      error: 'Invalid gift ID'
-    })
-  }
-
-  var yearStart = new Date().getFullYear() + '-01-01 00:00:00'
-
-  pool.query(
-    'UPDATE wishes SET purchaseStatus = 0, purchasedByUserId = NULL ' +
-    'WHERE wishId = ? AND purchasedByUserId = ? ' +
-    'AND userId <> ? AND purchaseStatus = 1 ' +
-    'AND createDate >= ?',
-    [
-      wishId,
-      req.mobileUser.userId,
-      req.mobileUser.userId,
-      yearStart
-    ],
-    function (err, result) {
-      if (err) {
-        console.error('Undo purchase error:', err.code)
-        return res.status(500).json({
-          error: 'Unable to undo purchase'
-        })
-      }
-
-      if (!result.affectedRows) {
-        return res.status(409).json({
-          error: 'Unable to undo this purchase'
-        })
-      }
-
-      res.status(200).json({
-        status: 'success',
-        wishId: Number(wishId),
-        purchaseStatus: false,
-        purchasedByMe: false
-      })
-    }
-  )
+  updateIndividualPurchase(req, res, false)
 })
 
 
@@ -1176,5 +1202,409 @@ router.post('/items/fetch-metadata', mobileAuth, autoFillRateLimit, function (re
     })
   })
 })
+
+
+var budgetPlanner = require('../utils/budget-planner')
+
+router.post('/planner/preview', mobileAuth, function (req, res) {
+  var body = req.body || {}
+  var budgetCents
+  var recipientIds
+
+  try {
+    budgetCents = budgetPlanner.validateBudget(body.budget)
+    recipientIds = budgetPlanner.validateRecipients(
+      body.recipientIds,
+      req.mobileUser.userId
+    )
+
+    if (body.prioritizeMustHave !== undefined &&
+        typeof body.prioritizeMustHave !== 'boolean') {
+      throw new Error('prioritizeMustHave must be a boolean')
+    }
+  } catch (err) {
+    return res.status(400).json({
+      error: err.message
+    })
+  }
+
+  var year = new Date().getFullYear()
+  var yearStart = year + '-01-01 00:00:00'
+  var nextYearStart = (year + 1) + '-01-01 00:00:00'
+
+  pool.query(
+    'SELECT userId, name, username FROM users ' +
+    'WHERE userId IN (?) AND userId <> ? ' +
+    'ORDER BY name ASC, userId ASC',
+    [recipientIds, req.mobileUser.userId],
+    function (err, recipients) {
+      if (err) {
+        console.error('Planner recipient error:', err.code)
+        return res.status(500).json({
+          error: 'Unable to retrieve recipients'
+        })
+      }
+
+      if (recipients.length !== recipientIds.length) {
+        return res.status(404).json({
+          error: 'One or more recipients were not found'
+        })
+      }
+
+      pool.query(
+        'SELECT wishes.wishId, wishes.userId AS recipientId, ' +
+        'items.`desc` AS description, items.url, items.price, ' +
+        'items.imageUrl, items.size, items.color, ' +
+        'wishes.mustHave, wishes.createDate ' +
+        'FROM wishes ' +
+        'INNER JOIN items ON wishes.itemId = items.itemId ' +
+        'WHERE wishes.userId IN (?) ' +
+        'AND wishes.userId <> ? ' +
+        'AND wishes.createDate >= ? ' +
+        'AND wishes.createDate < ? ' +
+        'AND COALESCE(wishes.purchaseStatus, 0) = 0 ' +
+        'ORDER BY wishes.userId ASC, wishes.wishId ASC LIMIT 501',
+        [
+          recipientIds,
+          req.mobileUser.userId,
+          yearStart,
+          nextYearStart
+        ],
+        function (giftError, rows) {
+          if (giftError) {
+            console.error('Planner gift error:', giftError.code)
+            return res.status(500).json({
+              error: 'Unable to retrieve available gifts'
+            })
+          }
+
+          if (rows.length > 500) {
+            return res.status(422).json({
+              error: 'Too many available gifts. Select fewer recipients.'
+            })
+          }
+
+          pool.query(
+            'SELECT items.price FROM wishes ' +
+            'INNER JOIN items ON wishes.itemId = items.itemId ' +
+            'WHERE wishes.purchasedByUserId = ? ' +
+            'AND wishes.purchaseStatus = 1 ' +
+            'AND wishes.userId <> ? ' +
+            'AND wishes.createDate >= ? ' +
+            'AND wishes.createDate < ?',
+            [
+              req.mobileUser.userId,
+              req.mobileUser.userId,
+              yearStart,
+              nextYearStart
+            ],
+            function (commitmentError, commitments) {
+              if (commitmentError) {
+                console.error(
+                  'Planner commitment error:',
+                  commitmentError.code
+                )
+                return res.status(500).json({
+                  error: 'Unable to calculate existing commitments'
+                })
+              }
+
+              var committedCents = 0
+
+              try {
+                commitments.forEach(function (gift) {
+                  committedCents += budgetPlanner.toCents(
+                    Number(gift.price)
+                  )
+
+                  if (!Number.isSafeInteger(committedCents)) {
+                    throw new Error('Invalid commitment total')
+                  }
+                })
+              } catch (err) {
+                return res.status(500).json({
+                  error: 'Unable to calculate commitment total'
+                })
+              }
+
+              var remainingCents = Math.max(
+                0, budgetCents - committedCents
+              )
+
+              var overBudgetCents = Math.max(
+                0, committedCents - budgetCents
+              )
+
+          var recipientGroups = recipients.map(function (recipient) {
+            return {
+              userId: recipient.userId,
+              name: recipient.name,
+              username: recipient.username,
+              gifts: rows.filter(function (gift) {
+                return gift.recipientId === recipient.userId
+              }).map(function (gift) {
+                return {
+                  wishId: gift.wishId,
+                  description: gift.description,
+                  url: typeof gift.url === 'string'
+                    ? gift.url.trim() : '',
+                  price: Number(gift.price),
+                  imageUrl: gift.imageUrl,
+                  size: gift.size,
+                  color: gift.color,
+                  mustHave: Boolean(gift.mustHave),
+                  createDate: gift.createDate
+                }
+              })
+            }
+          })
+
+          var recommendations
+          var projectedCents
+
+          try {
+            recommendations = budgetPlanner.recommendGifts(
+              recipientGroups,
+              remainingCents,
+              body.prioritizeMustHave !== false
+            )
+
+            projectedCents = committedCents +
+              budgetPlanner.toCents(recommendations.recommendedTotal)
+
+            if (!Number.isSafeInteger(projectedCents)) {
+              throw new Error('Invalid projected total')
+            }
+          } catch (err) {
+            console.error('Planner recommendation error:', err.name)
+            return res.status(500).json({
+              error: 'Unable to generate gift recommendations'
+            })
+          }
+
+          res.status(200).json({
+            status: 'success',
+            ...recommendations,
+            projectedCommitments: budgetPlanner.fromCents(
+              projectedCents
+            ),
+            year: year,
+            currency: 'USD',
+            existingPurchaseCount: commitments.length,
+            existingCommitments: budgetPlanner.fromCents(
+              committedCents
+            ),
+            remainingBudget: budgetPlanner.fromCents(
+              remainingCents
+            ),
+            overBudget: committedCents > budgetCents,
+            overBudgetAmount: budgetPlanner.fromCents(
+              overBudgetCents
+            ),
+            budget: budgetPlanner.fromCents(budgetCents),
+            prioritizeMustHave: body.prioritizeMustHave !== false,
+            recipientCount: recipients.length,
+            availableGiftCount: rows.length,
+            recipients: recipientGroups
+          })
+            }
+          )
+        }
+      )
+    }
+  )
+})
+
+
+router.post('/planner/purchase', mobileAuth, function (req, res) {
+  var body = req.body || {}
+  var userId = req.mobileUser.userId
+  var budgetCents
+  var selected
+
+  try {
+    budgetCents = budgetPlanner.validateBudget(body.budget)
+    selected = budgetPlanner.validateBatchGifts(body.gifts)
+  } catch (err) {
+    return res.status(400).json({
+      error: err.message
+    })
+  }
+
+  var year = new Date().getFullYear()
+  var yearStart = year + '-01-01 00:00:00'
+  var nextYearStart = (year + 1) + '-01-01 00:00:00'
+
+  var wishIds = selected.map(function (gift) {
+    return gift.wishId
+  })
+
+  function conflict(message) {
+    var err = new Error(message)
+    err.status = 409
+    return err
+  }
+
+  withPurchaseTransaction(
+    pool,
+    userId,
+    function (connection, finish) {
+      connection.query(
+        'SELECT wishes.wishId, wishes.userId, ' +
+        'wishes.purchaseStatus, items.price ' +
+        'FROM wishes ' +
+        'INNER JOIN items ON wishes.itemId = items.itemId ' +
+        'WHERE wishes.wishId IN (?) ' +
+        'AND wishes.userId <> ? ' +
+        'AND wishes.createDate >= ? ' +
+        'AND wishes.createDate < ? ' +
+        'ORDER BY wishes.wishId ASC FOR UPDATE',
+        [wishIds, userId, yearStart, nextYearStart],
+        function (err, rows) {
+          if (err) {
+            return finish(err)
+          }
+
+          if (rows.length !== selected.length) {
+            return finish(conflict(
+              'One or more selected gifts are unavailable'
+            ))
+          }
+
+          var selectedCents = 0
+
+          try {
+            for (var i = 0; i < rows.length; i++) {
+              var row = rows[i]
+
+              if (Number(row.purchaseStatus || 0) !== 0 ||
+                  row.wishId !== selected[i].wishId) {
+                return finish(conflict(
+                  'One or more selected gifts are unavailable'
+                ))
+              }
+
+              var priceCents = budgetPlanner.toCents(
+                Number(row.price)
+              )
+
+              if (priceCents !== selected[i].expectedCents) {
+                return finish(conflict(
+                  'Gift prices have changed. Refresh your plan.'
+                ))
+              }
+
+              selectedCents += priceCents
+            }
+          } catch (priceError) {
+            return finish(priceError)
+          }
+
+          connection.query(
+            'SELECT items.price FROM wishes ' +
+            'INNER JOIN items ON wishes.itemId = items.itemId ' +
+            'WHERE wishes.purchasedByUserId = ? ' +
+            'AND wishes.purchaseStatus = 1 ' +
+            'AND wishes.userId <> ? ' +
+            'AND wishes.createDate >= ? ' +
+            'AND wishes.createDate < ? FOR UPDATE',
+            [userId, userId, yearStart, nextYearStart],
+            function (commitmentError, commitments) {
+              if (commitmentError) {
+                return finish(commitmentError)
+              }
+
+              var committedCents = 0
+
+              try {
+                commitments.forEach(function (gift) {
+                  committedCents += budgetPlanner.toCents(
+                    Number(gift.price)
+                  )
+                })
+
+                if (!Number.isSafeInteger(
+                  committedCents + selectedCents
+                )) {
+                  throw new Error('Invalid purchase total')
+                }
+              } catch (totalError) {
+                return finish(totalError)
+              }
+
+              var projectedCents =
+                committedCents + selectedCents
+
+              if (projectedCents > budgetCents) {
+                return finish(conflict(
+                  'Selected gifts exceed your remaining budget'
+                ))
+              }
+
+              connection.query(
+                'UPDATE wishes SET purchaseStatus = 1, ' +
+                'purchasedByUserId = ? ' +
+                'WHERE wishId IN (?) ' +
+                'AND userId <> ? ' +
+                'AND createDate >= ? ' +
+                'AND createDate < ? ' +
+                'AND COALESCE(purchaseStatus, 0) = 0',
+                [
+                  userId,
+                  wishIds,
+                  userId,
+                  yearStart,
+                  nextYearStart
+                ],
+                function (updateError, result) {
+                  if (updateError) {
+                    return finish(updateError)
+                  }
+
+                  if (result.affectedRows !== selected.length) {
+                    return finish(conflict(
+                      'Gift availability changed. Refresh your plan.'
+                    ))
+                  }
+
+                  finish(null, {
+                    status: 'success',
+                    currency: 'USD',
+                    year: year,
+                    budget: budgetPlanner.fromCents(budgetCents),
+                    purchasedGiftCount: selected.length,
+                    purchasedWishIds: wishIds,
+                    existingCommitments:
+                      budgetPlanner.fromCents(committedCents),
+                    purchasedTotal:
+                      budgetPlanner.fromCents(selectedCents),
+                    totalCommitments:
+                      budgetPlanner.fromCents(projectedCents),
+                    remainingBudget:
+                      budgetPlanner.fromCents(
+                        budgetCents - projectedCents
+                      )
+                  })
+                }
+              )
+            }
+          )
+        }
+      )
+    },
+    function (err, result) {
+      if (err) {
+        return handlePurchaseError(
+          res,
+          err,
+          'Unable to confirm gift purchases'
+        )
+      }
+
+      res.status(200).json(result)
+    }
+  )
+})
+
 
 module.exports = router
